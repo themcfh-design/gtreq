@@ -1,0 +1,21 @@
+name: Build macOS VST3
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+      - name: Build
+        run: cmake --build build --config Release --target Vintage560_VST3 -j 3
+      - name: Sign and pack
+        run: |
+          P="$(find build/Vintage560_artefacts -name '*.vst3' -type d | head -1)"
+          codesign --force --deep --sign - "$P"
+          codesign --verify --deep "$P"
+          ditto -c -k --keepParent "$P" Vintage560_VST3_mac.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Vintage560-VST3-mac
+          path: Vintage560_VST3_mac.zip
