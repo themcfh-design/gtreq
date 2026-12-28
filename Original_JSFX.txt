@@ -1,0 +1,1385 @@
+desc:API Graphic EQ (Vintage Graphic EQ style, with Tune)
+tags:filter equalizer EQ graphic API
+author:Claude
+version:3.3
+
+// All sliders are hidden (leading "-" in the name): everything is controlled from the GUI
+slider1:0<-12,12,0.1>-Tune (semitones)
+slider2:0<-30,30,0.1>-Band 1 - 31 Hz (dB)
+slider3:0<-30,30,0.1>-Band 2 - 63 Hz (dB)
+slider4:0<-30,30,0.1>-Band 3 - 125 Hz (dB)
+slider5:0<-30,30,0.1>-Band 4 - 250 Hz (dB)
+slider6:0<-30,30,0.1>-Band 5 - 500 Hz (dB)
+slider7:0<-30,30,0.1>-Band 6 - 1 kHz (dB)
+slider8:0<-30,30,0.1>-Band 7 - 2 kHz (dB)
+slider9:0<-30,30,0.1>-Band 8 - 4 kHz (dB)
+slider10:0<-30,30,0.1>-Band 9 - 8 kHz (dB)
+slider11:0<-30,30,0.1>-Band 10 - 16 kHz (dB)
+slider12:1<0,1,1{Constant Q,Proportional Q (API)}>-Q Mode (not used any more)
+slider13:0<0,100,1>-Saturation (%)
+slider14:0<-18,18,0.1>-Output (dB)
+slider15:31.5<10,22000,0.1>-Band 1 freq (Hz)
+slider16:63<10,22000,0.1>-Band 2 freq (Hz)
+slider17:125<10,22000,0.1>-Band 3 freq (Hz)
+slider18:250<10,22000,0.1>-Band 4 freq (Hz)
+slider19:500<10,22000,0.1>-Band 5 freq (Hz)
+slider20:1000<10,22000,0.1>-Band 6 freq (Hz)
+slider21:2000<10,22000,0.1>-Band 7 freq (Hz)
+slider22:4000<10,22000,0.1>-Band 8 freq (Hz)
+slider23:8000<10,22000,0.1>-Band 9 freq (Hz)
+slider24:16000<10,22000,0.1>-Band 10 freq (Hz)
+slider25:1<0,1,1{Linear,Logarithmic}>-Fader Taper
+slider26:0<0,1,1{Active,Bypassed}>-Bypass
+slider27:1<0,3,1{+-12 dB,+-18 dB,+-24 dB,+-30 dB}>-Range
+slider28:0<0,1,1{A,B}>-A/B Slot
+slider29:0<-12,12,0.1>-PEQ LF gain (dB)
+slider30:3<0,6,1>-PEQ LF frequency step
+slider31:0<-12,12,0.1>-PEQ LMF gain (dB)
+slider32:4<0,6,1>-PEQ LMF frequency step
+slider33:0<-12,12,0.1>-PEQ HMF gain (dB)
+slider34:2<0,6,1>-PEQ HMF frequency step
+slider35:0<-12,12,0.1>-PEQ HF gain (dB)
+slider36:3<0,6,1>-PEQ HF frequency step
+slider37:1<0,1,1{Peak,Shelf}>-PEQ LF type
+slider38:1<0,1,1{Peak,Shelf}>-PEQ HF type
+slider39:1<0,1,1{Off,On}>-PEQ In
+slider40:0<0,22000,0.1>-PEQ LF custom frequency (Hz, 0 = stepped)
+slider41:0<0,22000,0.1>-PEQ LMF custom frequency (Hz, 0 = stepped)
+slider42:0<0,22000,0.1>-PEQ HMF custom frequency (Hz, 0 = stepped)
+slider43:0<0,22000,0.1>-PEQ HF custom frequency (Hz, 0 = stepped)
+slider44:1<0,1,1{Off,On}>-Graphic EQ In
+slider45:20<20,20000,0.1>-High-pass frequency (Hz)
+slider46:1<0,5,1>-High-pass slope (0=6, 1=12, 2=18, 3=24, 4=36, 5=48 dB/oct)
+slider47:0<0,1,1{Off,On}>-High-pass In
+slider48:20000<20,20000,0.1>-Low-pass frequency (Hz)
+slider49:1<0,5,1>-Low-pass slope (0=6, 1=12, 2=18, 3=24, 4=36, 5=48 dB/oct)
+slider50:0<0,1,1{Off,On}>-Low-pass In
+
+in_pin:Left
+in_pin:Right
+out_pin:Left
+out_pin:Right
+
+@init
+// memory layout
+base = 0;     // 10 base frequencies
+coef = 16;    // 10 bands * 5 coefficients
+st   = 80;    // 10 bands * 4 state values
+act  = 130;   // 10 band-active flags
+cache = 150;  // last seen values of sliders 1..24
+
+base[0]=31.5; base[1]=63;   base[2]=125;  base[3]=250;  base[4]=500;
+base[5]=1000; base[6]=2000; base[7]=4000; base[8]=8000; base[9]=16000;
+
+drag = -1; drag_y0 = 0; drag_v0 = 0; rdrag = -1;
+last_mc = 0;
+og = 1; sat = 0; k = 0.05;
+bpw = 1; bpt = 1; bps = 1/(0.015*srate);   // click-free bypass: 15 ms crossfade
+gx_dpos = 0; gx_dly = 0; gx_R = 18;
+ci = 0;
+loop(24, cache[ci] = -999; ci += 1;);
+gx_edit = -1; gx_gedit = -1; gx_nedit = -1; gx_frame = 0;
+gx_lb = -1; gx_lt = 0; gx_lx = 0; gx_ly = 0;   // double-click detection
+
+// A/B comparison: two slots of 25 values (sliders 1-24 and the range, slider 27)
+abm = 200;
+abw = 1; abt = 1; abstep = 1/(0.008*srate);     // 8 ms fade used while switching
+gx_cflash = 0; gx_cdir = 0;
+
+// parametric section (API 550B style): 4 bands x 7 selectable centre frequencies
+peqf = 320; peqc = 360; peqs = 390; peqact = 410; peqcache = 420; peqdef = 440;
+peqf[0]=30;   peqf[1]=40;    peqf[2]=50;    peqf[3]=100;   peqf[4]=200;   peqf[5]=300;   peqf[6]=400;     // LF
+peqf[7]=75;   peqf[8]=150;   peqf[9]=180;   peqf[10]=240;  peqf[11]=500;  peqf[12]=700;  peqf[13]=1000;   // LMF
+peqf[14]=800; peqf[15]=1500; peqf[16]=3000; peqf[17]=5000; peqf[18]=8000; peqf[19]=10000; peqf[20]=12500; // HMF
+peqf[21]=2500; peqf[22]=5000; peqf[23]=7000; peqf[24]=10000; peqf[25]=12500; peqf[26]=15000; peqf[27]=20000; // HF
+peqdef[0]=3; peqdef[1]=4; peqdef[2]=2; peqdef[3]=3;     // default frequency steps (for resets)
+pqw = 1; pqt = 1;
+gqw = 1; gqt = 1;                          // graphic section EQ IN (click-free)
+pqj = 0;
+loop(16, peqcache[pqj] = -999; pqj += 1;);
+
+// high-pass / low-pass filters: Butterworth, 6/12/18/24/36/48 dB/oct = order 1/2/3/4/6/8
+fltc = 460; flts = 500; fltn = 540; flw = 545; fltt = 548; fltcache = 450;
+flw[0] = 0; flw[1] = 0; fltt[0] = 0; fltt[1] = 0;
+hfj = 0;
+loop(6, fltcache[hfj] = -999; hfj += 1;);
+
+// ---------------------------------------------------------------- DSP helpers
+// Proportional Q from the table: |gain| 2/4/6/9/12 dB -> Q 1.0/1.4/2.0/2.8/3.75 (about 2.0 / 1.0 / 0.7 / 0.5 / 0.38 octaves)
+function api_q(ag) (
+  ag <= 2 ? ( 0.7 + 0.15*ag ) : (
+  ag <= 4 ? ( 1.0 + 0.2*(ag-2) ) : (
+  ag <= 6 ? ( 1.4 + 0.3*(ag-4) ) : (
+  ag <= 9 ? ( 2.0 + 0.8*(ag-6)/3 ) : (
+  ag <= 12 ? ( 2.8 + 0.95*(ag-9)/3 ) : 3.75 ))));
+);
+
+function calc_all() local(i,f,g,ag,q,A,w,sn,cs,al,a0,p,s) (
+  i = 0;
+  loop(10,
+    f = slider(15+i) * 2^(slider1/12);   // per-band frequency, shifted by TUNE
+    f = max(10, min(f, srate*0.45));
+    g = slider(2+i);
+    ag = abs(g);
+    p = coef + i*5;
+    s = st + i*4;
+    ag > 0.01 ? (
+      act[i] = 1;
+      // proportional Q: narrow at big boost/cut, wide at small gain
+      q = api_q(ag);                              // graphic bands: proportional Q (table)
+      A  = 10^(g/40);
+      w  = 2*$pi*f/srate;
+      sn = sin(w); cs = cos(w);
+      al = sn/(2*q);
+      a0 = 1 + al/A;
+      p[0] = (1 + al*A)/a0;
+      p[1] = (-2*cs)/a0;
+      p[2] = (1 - al*A)/a0;
+      p[3] = (-2*cs)/a0;
+      p[4] = (1 - al/A)/a0;
+    ) : (
+      act[i] = 0;
+      s[0]=0; s[1]=0; s[2]=0; s[3]=0;
+    );
+    i += 1;
+  );
+);
+
+// change a slider from the GUI and notify REAPER (automation)
+// parametric section: bell (constant Q) or 6 dB/oct shelf (LF / HF), +-12 dB, 7 steps per band
+function calc_peq() local(i,fi,f,g,ag,q,A,w,sn,cs,al,sq,a0,a1,a2,b0,b1,b2,p,s,typ,ga,kk,tmp) (
+  i = 0;
+  loop(4,
+    fi = min(6, max(0, floor(slider(30 + i*2) + 0.5)));
+    f  = peqf[i*7 + fi];
+    slider(40 + i) > 0 ? ( f = slider(40 + i); );      // typed custom frequency
+    f  = max(10, min(f, srate*0.45));
+    g  = slider(29 + i*2);
+    ag = abs(g);
+    p = peqc + i*5;
+    s = peqs + i*4;
+    ag > 0.01 ? (
+      peqact[i] = 1;
+      A  = 10^(g/40);
+      w  = 2*$pi*f/srate;
+      sn = sin(w); cs = cos(w);
+      typ = (i == 0) ? slider37 : ((i == 3) ? slider38 : 0);
+      typ ? (
+        // 6 dB/oct shelf, matched to the measured reference curve (HF +12 dB at 2.5 kHz: half gain near 0.9 kHz,
+        // plateau about +12.6 dB). HF: pole at 0.781 x frequency; LF: mirrored. A cut is the exact inverse of a boost.
+        ga = 10^(ag*1.05/20);
+        (i == 3) ? (
+          kk = tan($pi*min(f*0.781, srate*0.45)/srate);
+          b0 = ga/kk + 1; b1 = 1 - ga/kk;
+          a0 = 1/kk + 1;  a1 = 1 - 1/kk;
+        ) : (
+          kk = tan($pi*min(f/0.781, srate*0.45)/srate);
+          b0 = 1/kk + ga; b1 = ga - 1/kk;
+          a0 = 1/kk + 1;  a1 = 1 - 1/kk;
+        );
+        b2 = 0; a2 = 0;
+        (g < 0) ? ( tmp = b0; b0 = a0; a0 = tmp; tmp = b1; b1 = a1; a1 = tmp; );
+      ) : (
+        q  = 0.61;                                   // parametric bells: constant Q (0.61 = about 2.1 octaves at half gain)
+        al = sn/(2*q);
+        b0 = 1 + al*A; b1 = -2*cs; b2 = 1 - al*A;
+        a0 = 1 + al/A; a1 = -2*cs; a2 = 1 - al/A;
+      );
+      p[0] = b0/a0; p[1] = b1/a0; p[2] = b2/a0; p[3] = a1/a0; p[4] = a2/a0;
+    ) : (
+      peqact[i] = 0;
+      s[0]=0; s[1]=0; s[2]=0; s[3]=0;
+    );
+    i += 1;
+  );
+);
+
+// high-pass (fk = 0) / low-pass (fk = 1): Butterworth cascade of up to 4 sections with the same cutoff
+function calc_flt(fk) local(fr,ix,ord,fc,kk,nsec,oldn,j,q,p,s,norm,b0,b1,b2,a1,a2,n) (
+  fr  = slider(45 + fk*3);
+  ix  = min(5, max(0, floor(slider(46 + fk*3) + 0.5)));
+  ord = (ix == 0) ? 1 : ((ix == 1) ? 2 : ((ix == 2) ? 3 : ((ix == 3) ? 4 : ((ix == 4) ? 6 : 8))));
+  fc  = max(10, min(fr, srate*0.45));
+  kk  = tan($pi*fc/srate);
+  p = fltc + fk*20;
+  s = flts + fk*16;
+  oldn = fltn[fk];
+  nsec = 0;
+  (ord % 2 == 1) ? (                             // odd order: one first-order section
+    a1 = (kk - 1)/(kk + 1);
+    (fk == 0) ? ( b0 = 1/(kk + 1); b1 = -b0; ) : ( b0 = kk/(kk + 1); b1 = b0; );
+    p[0] = b0; p[1] = b1; p[2] = 0; p[3] = a1; p[4] = 0;
+    nsec = 1;
+  );
+  j = 1;
+  loop(floor(ord/2),                             // second-order sections: Q from the Butterworth pole angles
+    q = 1/(2*sin((2*j - 1)*$pi/(2*ord)));
+    norm = 1/(1 + kk/q + kk*kk);
+    (fk == 0) ? ( b0 = norm; b1 = -2*norm; b2 = norm; ) : ( b0 = kk*kk*norm; b1 = 2*b0; b2 = b0; );
+    a1 = 2*(kk*kk - 1)*norm;
+    a2 = (1 - kk/q + kk*kk)*norm;
+    n = p + nsec*5;
+    n[0] = b0; n[1] = b1; n[2] = b2; n[3] = a1; n[4] = a2;
+    nsec += 1;
+    j += 1;
+  );
+  j = oldn;                                      // clear the state of sections that were not in use before
+  loop(max(0, nsec - oldn),
+    n = s + j*4;
+    n[0] = 0; n[1] = 0; n[2] = 0; n[3] = 0;
+    j += 1;
+  );
+  fltn[fk] = nsec;
+);
+
+function setsl(idx, val) local(mask) (
+  slider(idx) != val ? (
+    slider(idx) = val;
+    mask = 2^(idx-1);
+    sliderchange(mask);
+    slider_automate(mask);
+  );
+);
+
+// ---------------------------------------------------------------- A/B comparison
+// the live settings are the sliders; a slot only holds a copy
+function ab_snap(slot) local(j,p) (          // live -> slot
+  p = abm + slot*25;
+  j = 0;
+  loop(24, p[j] = slider(1+j); j += 1;);
+  p[24] = slider27;
+  p = abm + 50 + slot*10;                    // parametric section: sliders 29-38
+  j = 0;
+  loop(10, p[j] = slider(29+j); j += 1;);
+  p = abm + 70 + slot*4;                     // custom parametric frequencies: sliders 40-43
+  j = 0;
+  loop(4, p[j] = slider(40+j); j += 1;);
+  p = abm + 78 + slot*6;                     // filters: sliders 45-50
+  j = 0;
+  loop(6, p[j] = slider(45+j); j += 1;);
+);
+
+function ab_load(slot) local(j,p) (          // slot -> live (no automation written)
+  p = abm + slot*25;
+  j = 0;
+  loop(24, slider(1+j) = p[j]; j += 1;);
+  slider27 = p[24];
+  p = abm + 50 + slot*10;
+  j = 0;
+  loop(10, slider(29+j) = p[j]; j += 1;);
+  p = abm + 70 + slot*4;
+  j = 0;
+  loop(4, slider(40+j) = p[j]; j += 1;);
+  p = abm + 78 + slot*6;
+  j = 0;
+  loop(6, slider(45+j) = p[j]; j += 1;);
+  sliderchange(83886079 + 2^38 - 2^28 + 2^43 - 2^39 + 2^50 - 2^44);   // sliders 1-24, 27, 29-38, 40-43 and 45-50
+);
+
+function ab_fdef(slot) local(p) (            // default filter settings (for older saved A/B data)
+  p = abm + 78 + slot*6;
+  p[0] = 20; p[1] = 1; p[2] = 0; p[3] = 20000; p[4] = 1; p[5] = 0;
+);
+
+function ab_init() (                         // first use: both slots start as the current settings
+  !ab_valid ? ( ab_snap(0); ab_snap(1); ab_valid = 1; ab_vf = 1; );
+  !ab_vf ? ( ab_fdef(0); ab_fdef(1); ab_vf = 1; );
+);
+
+function ab_select(slot) (                   // 0 = A, 1 = B
+  ab_init();
+  (slot != slider28) ? (
+    ab_flag = 1;                             // tells the audio thread to fade while the filters change
+    ab_snap(slider28);
+    ab_load(slot);
+    slider28 = slot;
+    sliderchange(134217728);
+  );
+);
+
+function ab_copy(from) local(to) (           // 0: A -> B, 1: B -> A
+  ab_init();
+  to = 1 - from;
+  ab_snap(slider28);
+  memcpy(abm + to*25, abm + from*25, 25);
+  memcpy(abm + 50 + to*10, abm + 50 + from*10, 10);
+  memcpy(abm + 70 + to*4, abm + 70 + from*4, 4);
+  memcpy(abm + 78 + to*6, abm + 78 + from*6, 6);
+  (slider28 == to) ? ( ab_flag = 1; ab_load(to); );
+);
+
+// ---------------------------------------------------------------- GUI helpers
+// choose range 0..3 (+-12/18/24/30 dB); band gains outside the new range are clamped
+function gx_setrange(idx) local(i,R,g) (
+  R = 12 + 6*idx;
+  setsl(27, idx);
+  i = 0;
+  loop(10,
+    g = slider(2+i);
+    (abs(g) > R) ? ( setsl(2+i, g < 0 ? -R : R); );
+    i += 1;
+  );
+);
+
+function gx_hit(px,py,cx,cy,r) (
+  (px-cx)*(px-cx) + (py-cy)*(py-cy) <= r*r;
+);
+
+// align: 0 = left, 1 = centre, 2 = right
+function gx_text(x,y,str,align) local(w,h) (
+  gfx_measurestr(str, w, h);
+  gfx_x = align == 1 ? x - w/2 : (align == 2 ? x - w : x);
+  gfx_y = y;
+  gfx_drawstr(str);
+);
+
+// drop-down button (opens a menu on click), like the slope menu of FabFilter Pro-Q
+function gx_ddown(x,y,w,h,lbl) (
+  gfx_set(0,0,0,0.5);        gfx_rect(x-1, y-1, w+2, h+2);
+  gfx_set(0.05,0.05,0.06,1); gfx_rect(x, y, w, h);
+  gfx_set(0.22,0.23,0.26,1); gfx_rect(x+1, y+1, w-2, h-2);
+  gfx_set(1,1,1,0.12);       gfx_rect(x+1, y+1, w-2, 2);
+  gfx_setfont(2);
+  gfx_set(0.95,0.95,0.95,1);
+  gx_text(x+7, y+2, lbl, 0);
+  gfx_set(1,0.62,0.15,1);
+  gfx_triangle(x+w-16, y+h/2-2, x+w-7, y+h/2-2, x+w-11.5, y+h/2+3);
+);
+
+// text box shown while a numeric field is being typed
+function gx_nbox(x,y,w) (
+  gfx_set(0,0,0,1);       gfx_rect(x, y, w, 18);
+  gfx_set(1,0.62,0.15,1); gfx_rect(x, y, w, 18, 0);
+  strcpy(#gx_t2, #gx_buf);
+  (gx_frame % 30) < 15 ? ( strcat(#gx_t2, "|"); );
+  gfx_setfont(2);
+  gfx_set(0.95,0.95,0.95,1);
+  gx_text(x+4, y+3, #gx_t2, 0);
+);
+
+function gx_abbtn(x,y,w,h,lbl,lit) (
+  gfx_set(0,0,0,0.5);        gfx_rect(x-1, y-1, w+2, h+2);
+  gfx_set(0.05,0.05,0.06,1); gfx_rect(x, y, w, h);
+  gfx_set(0.22,0.23,0.26,1); gfx_rect(x+1, y+1, w-2, h-2);
+  gfx_set(1,1,1,0.12);       gfx_rect(x+1, y+1, w-2, 2);
+  gfx_setfont(2);
+  lit ? gfx_set(1,0.62,0.15,1) : gfx_set(0.92,0.92,0.92,1);
+  gx_text(x + w/2, y + h/2 - 7, lbl, 1);
+  lit ? gfx_set(1,0.60,0.15,1) : gfx_set(0.32,0.18,0.08,1);
+  gfx_rect(x + 5, y + h - 5, w - 10, 2);
+);
+
+function gx_screw(x,y,a) local(dx,dy) (
+  gfx_set(0,0,0,0.5);       gfx_circle(x+1, y+1, 6, 1, 1);
+  gfx_set(0.58,0.60,0.63,1); gfx_circle(x, y, 5, 1, 1);
+  gfx_set(0.30,0.31,0.33,1); gfx_circle(x, y, 5, 0, 1);
+  dx = cos(a)*4; dy = sin(a)*4;
+  gfx_set(0.10,0.10,0.12,1);
+  gfx_line(x-dx, y-dy, x+dx, y+dy);
+  gfx_line(x-dx+1, y-dy, x+dx+1, y+dy);
+);
+
+// metal rotary knob. n = 0..1
+function gx_knob(cx, cy, r, n, lbl, vstr) local(i,a,ang) (
+  // scale ticks
+  gfx_set(0.75,0.78,0.82,0.9);
+  i = 0;
+  loop(11,
+    a = (-135 + i*27)*$pi/180;
+    gfx_line(cx+sin(a)*(r+5), cy-cos(a)*(r+5), cx+sin(a)*(r+10), cy-cos(a)*(r+10));
+    i += 1;
+  );
+  // shadow + body
+  gfx_set(0,0,0,0.45);        gfx_circle(cx+2, cy+3, r, 1, 1);
+  gfx_set(0.07,0.07,0.08,1);  gfx_circle(cx, cy, r, 1, 1);
+  gfx_set(0.20,0.21,0.23,1);  gfx_circle(cx, cy, r-2, 1, 1);
+  gfx_set(0.27,0.28,0.30,1);  gfx_circle(cx-1, cy-1, r-6, 1, 1);
+  gfx_set(0.17,0.18,0.20,1);  gfx_circle(cx, cy, r-9, 1, 1);
+  // knurled edge
+  gfx_set(0,0,0,0.5);
+  i = 0;
+  loop(30,
+    a = i*2*$pi/30;
+    gfx_line(cx+sin(a)*(r-2), cy-cos(a)*(r-2), cx+sin(a)*(r-5), cy-cos(a)*(r-5));
+    i += 1;
+  );
+  // pointer
+  ang = (-135 + 270*n)*$pi/180;
+  gfx_set(1,1,1,1);
+  gfx_line(cx+sin(ang)*(r*0.2),   cy-cos(ang)*(r*0.2),   cx+sin(ang)*(r-4),   cy-cos(ang)*(r-4));
+  gfx_line(cx+sin(ang)*(r*0.2)+1, cy-cos(ang)*(r*0.2),   cx+sin(ang)*(r-4)+1, cy-cos(ang)*(r-4));
+  // texts
+  gfx_setfont(2);
+  gfx_set(0.92,0.92,0.92,1);
+  gx_text(cx, cy-r-28, lbl, 1);
+  gfx_set(1,0.65,0.2,1);
+  gx_text(cx, cy+r+12, vstr, 1);
+);
+
+// position (0..6, fractional) of a frequency inside a band's 7-step table: places the ring marker
+function peq_pos(i, f) local(k,p,pos) (
+  p = peqf + i*7;
+  pos = 0;
+  k = 0;
+  loop(6,
+    (f > p[k] && f <= p[k+1]) ? ( pos = k + log(f/p[k])/log(p[k+1]/p[k]); );
+    k += 1;
+  );
+  f > p[6] ? ( pos = 6; );
+  pos;
+);
+
+// dual-concentric knob (like the real 550): outer ring = stepped frequency (7 positions), inner knob = gain
+function gx_dknob(cx, cy, ro, ri, fidx, gn, lbl) local(i,a,ang) (
+  gfx_set(0.75,0.78,0.82,0.9);                 // the 7 frequency positions
+  i = 0;
+  loop(7,
+    a = (-135 + i*45)*$pi/180;
+    gfx_line(cx+sin(a)*(ro+4), cy-cos(a)*(ro+4), cx+sin(a)*(ro+9), cy-cos(a)*(ro+9));
+    i += 1;
+  );
+  gfx_set(0,0,0,0.45);        gfx_circle(cx+2, cy+3, ro, 1, 1);
+  gfx_set(0.07,0.07,0.08,1);  gfx_circle(cx, cy, ro, 1, 1);
+  gfx_set(0.19,0.20,0.22,1);  gfx_circle(cx, cy, ro-2, 1, 1);
+  gfx_set(0.25,0.26,0.28,1);  gfx_circle(cx-1, cy-1, ro-5, 1, 1);
+  gfx_set(0,0,0,0.5);                          // knurl
+  i = 0;
+  loop(40,
+    a = i*2*$pi/40;
+    gfx_line(cx+sin(a)*(ro-2), cy-cos(a)*(ro-2), cx+sin(a)*(ro-5), cy-cos(a)*(ro-5));
+    i += 1;
+  );
+  ang = (-135 + 45*fidx)*$pi/180;              // frequency marker
+  gfx_set(1,0.62,0.15,1);
+  gfx_line(cx+sin(ang)*(ro-6),   cy-cos(ang)*(ro-6), cx+sin(ang)*(ro-1),   cy-cos(ang)*(ro-1));
+  gfx_line(cx+sin(ang)*(ro-6)+1, cy-cos(ang)*(ro-6), cx+sin(ang)*(ro-1)+1, cy-cos(ang)*(ro-1));
+  gfx_set(0,0,0,0.5);         gfx_circle(cx+1, cy+2, ri, 1, 1);
+  gfx_set(0.07,0.07,0.08,1);  gfx_circle(cx, cy, ri, 1, 1);
+  gfx_set(0.30,0.31,0.34,1);  gfx_circle(cx, cy, ri-2, 1, 1);
+  gfx_set(0.38,0.39,0.42,1);  gfx_circle(cx-1, cy-1, ri-6, 1, 1);
+  gfx_set(0.26,0.27,0.30,1);  gfx_circle(cx, cy, ri-9, 1, 1);
+  ang = (-135 + 270*(gn+12)/24)*$pi/180;       // gain pointer
+  gfx_set(1,1,1,1);
+  gfx_line(cx+sin(ang)*(ri*0.2),   cy-cos(ang)*(ri*0.2), cx+sin(ang)*(ri-3),   cy-cos(ang)*(ri-3));
+  gfx_line(cx+sin(ang)*(ri*0.2)+1, cy-cos(ang)*(ri*0.2), cx+sin(ang)*(ri-3)+1, cy-cos(ang)*(ri-3));
+  gfx_setfont(2);
+  gfx_set(0.92,0.92,0.92,1);
+  gx_text(cx, cy-ro-26, lbl, 1);
+);
+
+// Fader taper. Position pp = -1..+1 (bottom..top), gain in dB = -18..+18.
+// Logarithmic mode: lots of travel near 0 dB, the fader "slows down" towards +-18 dB.
+function gx_g2p(g) local(x,pp) (
+  slider25 ? (
+    x = min(1, abs(g)/gx_R);
+    pp = log(1 + 7*x)/log(8);
+    g < 0 ? -pp : pp;
+  ) : (
+    g/gx_R;
+  );
+);
+
+function gx_p2g(pp) local(x,g) (
+  slider25 ? (
+    x = (exp(abs(pp)*log(8)) - 1)/7;
+    g = gx_R*x;
+    pp < 0 ? -g : g;
+  ) : (
+    pp*gx_R;
+  );
+);
+
+// one fader: slot, scale ticks and metal cap. g = gain in dB
+function gx_fader(cx, top, bot, g) local(hgt,y,d,ty,len) (
+  hgt = bot - top;
+  // slot
+  gfx_set(0,0,0,1);          gfx_rect(cx-5, top-4, 10, hgt+8);
+  gfx_set(0.02,0.02,0.03,1); gfx_rect(cx-3, top-2, 6, hgt+4);
+  gfx_set(1,1,1,0.12);       gfx_line(cx+5, top-4, cx+5, bot+4);
+  // ticks every 3 dB (plus every 1 dB near zero in log mode)
+  d = gx_R;
+  loop(2*gx_R+1,
+    ty = top + (1 - gx_g2p(d))*0.5*hgt;
+    (d % 3 == 0 || (slider25 && abs(d) <= 6)) ? (
+      len = (d % 6 == 0) ? 7 : ((d % 3 == 0) ? 4 : 2.5);
+      gfx_set(0.85,0.87,0.90,0.75);
+      gfx_line(cx-15-len, ty, cx-15, ty);
+      gfx_line(cx+15, ty, cx+15+len, ty);
+    );
+    d -= 1;
+  );
+  // cap
+  y = top + (1 - gx_g2p(g))*0.5*hgt;
+  gfx_set(0,0,0,0.5);        gfx_rect(cx-12, y-8, 26, 22);
+  gfx_set(0.06,0.06,0.07,1); gfx_rect(cx-13, y-11, 26, 22);
+  gfx_set(0.16,0.16,0.18,1); gfx_rect(cx-12, y-10, 24, 20);
+  gfx_set(0.34,0.35,0.38,1); gfx_rect(cx-12, y-10, 24, 2);
+  gfx_set(0,0,0,0.65);
+  gfx_line(cx-12, y-6, cx+11, y-6);
+  gfx_line(cx-12, y-3, cx+11, y-3);
+  gfx_line(cx-12, y+3, cx+11, y+3);
+  gfx_line(cx-12, y+6, cx+11, y+6);
+  gfx_set(1,1,1,0.12);
+  gfx_line(cx-12, y-5, cx+11, y-5);
+  gfx_line(cx-12, y-2, cx+11, y-2);
+  gfx_line(cx-12, y+4, cx+11, y+4);
+  gfx_line(cx-12, y+7, cx+11, y+7);
+  gfx_set(0.96,0.96,0.96,1); gfx_rect(cx-12, y-1, 24, 2);
+);
+
+@slider
+!(ab_flag || ab_hold) ? ( calc_all(); calc_peq(); calc_flt(0); calc_flt(1); );
+
+@block
+// Poll slider values: works even if @slider is not triggered by changes made from the GUI
+chg = 0;
+ci = 0;
+loop(24,
+  slider(1+ci) != cache[ci] ? ( chg = 1; cache[ci] = slider(1+ci); );
+  ci += 1;
+);
+// parametric section: poll its sliders (29-44)
+chg2 = 0;
+pqj = 0;
+loop(16,
+  slider(29+pqj) != peqcache[pqj] ? ( chg2 = 1; peqcache[pqj] = slider(29+pqj); );
+  pqj += 1;
+);
+pqt = slider39 ? 1 : 0;
+gqt = slider44 ? 1 : 0;
+
+// high-pass / low-pass filters: poll sliders 45-50
+chg3 = 0;
+hfj = 0;
+loop(6,
+  slider(45+hfj) != fltcache[hfj] ? ( chg3 = 1; fltcache[hfj] = slider(45+hfj); );
+  hfj += 1;
+);
+fltt[0] = slider47 ? 1 : 0;
+fltt[1] = slider50 ? 1 : 0;
+
+// A/B switch: fade the EQ out, swap the filters, fade back in (no clicks)
+ab_flag ? ( ab_hold = 1; abt = 0; ab_flag = 0; );
+(ab_hold && abw <= 0) ? ( calc_all(); calc_peq(); calc_flt(0); calc_flt(1); ab_hold = 0; abt = 1; chg = 0; chg2 = 0; chg3 = 0; );
+(chg && !ab_hold) ? ( calc_all(); );
+(chg2 && !ab_hold) ? ( calc_peq(); );
+(chg3 && !ab_hold) ? ( calc_flt(0); calc_flt(1); );
+bpt = slider26 ? 0 : 1;
+og  = 10^(slider14/20);
+sat = slider13/100;
+k   = 0.05 + sat*1.45;
+
+@sample
+dl = spl0; dr = spl1;
+sl = dl; sr = dr;
+
+// high-pass and low-pass filters (Butterworth), each with a click-free IN switch
+hfi = 0;
+loop(2,
+  hxl = sl; hxr = sr;
+  hfj = 0;
+  loop(fltn[hfi],
+    hfp = fltc + hfi*20 + hfj*5; hfs = flts + hfi*16 + hfj*4;
+    h0 = hfp[0]; h1 = hfp[1]; h2 = hfp[2]; h3 = hfp[3]; h4 = hfp[4];
+    hy = h0*sl + hfs[0]; hfs[0] = h1*sl - h3*hy + hfs[1]; hfs[1] = h2*sl - h4*hy; sl = hy;
+    hy = h0*sr + hfs[2]; hfs[2] = h1*sr - h3*hy + hfs[3]; hfs[3] = h2*sr - h4*hy; sr = hy;
+    hfj += 1;
+  );
+  hw = flw[hfi]; ht = fltt[hfi];
+  hw < ht ? ( hw = min(ht, hw + bps); ) : ( hw > ht ? ( hw = max(ht, hw - bps); ); );
+  flw[hfi] = hw;
+  sl = hxl + (sl - hxl)*hw;
+  sr = hxr + (sr - hxr)*hw;
+  hfi += 1;
+);
+
+// parametric section (API 550B style), with its own click-free IN switch
+pxl = sl; pxr = sr;
+pqi = 0;
+loop(4,
+  peqact[pqi] ? (
+    pqp = peqc + pqi*5; pqs = peqs + pqi*4;
+    q0 = pqp[0]; q1 = pqp[1]; q2 = pqp[2]; q3 = pqp[3]; q4 = pqp[4];
+    qy = q0*sl + pqs[0]; pqs[0] = q1*sl - q3*qy + pqs[1]; pqs[1] = q2*sl - q4*qy; sl = qy;
+    qy = q0*sr + pqs[2]; pqs[2] = q1*sr - q3*qy + pqs[3]; pqs[3] = q2*sr - q4*qy; sr = qy;
+  );
+  pqi += 1;
+);
+pqw < pqt ? ( pqw = min(pqt, pqw + bps); ) : ( pqw > pqt ? ( pqw = max(pqt, pqw - bps); ); );
+sl = pxl + (sl - pxl)*pqw;
+sr = pxr + (sr - pxr)*pqw;
+gil = sl; gir = sr;
+bi = 0;
+loop(10,
+  act[bi] ? (
+    pp = coef + bi*5; ss = st + bi*4;
+    c0=pp[0]; c1=pp[1]; c2=pp[2]; c3=pp[3]; c4=pp[4];
+    yo = c0*sl + ss[0]; ss[0] = c1*sl - c3*yo + ss[1]; ss[1] = c2*sl - c4*yo; sl = yo;
+    yo = c0*sr + ss[2]; ss[2] = c1*sr - c3*yo + ss[3]; ss[3] = c2*sr - c4*yo; sr = yo;
+  );
+  bi += 1;
+);
+gqw < gqt ? ( gqw = min(gqt, gqw + bps); ) : ( gqw > gqt ? ( gqw = max(gqt, gqw - bps); ); );
+sl = gil + (sl - gil)*gqw;
+sr = gir + (sr - gir)*gqw;
+sat > 0 ? (
+  sl = max(-8, min(8, sl)); tt = exp(2*k*sl); sl = (tt-1)/(tt+1)/k;
+  sr = max(-8, min(8, sr)); tt = exp(2*k*sr); sr = (tt-1)/(tt+1)/k;
+);
+bpw < bpt ? ( bpw = min(bpt, bpw + bps); ) : ( bpw > bpt ? ( bpw = max(bpt, bpw - bps); ); );
+abw < abt ? ( abw = min(abt, abw + abstep); ) : ( abw > abt ? ( abw = max(abt, abw - abstep); ); );
+wf = bpw*abw;
+spl0 = dl + (sl*og - dl)*wf;
+spl1 = dr + (sr*og - dr)*wf;
+
+@serialize
+file_var(0, ab_valid);
+file_mem(0, abm, 90);
+file_var(0, ab_vf);
+
+@gfx 940 580
+// NOTE: all global variables here use the "gx_" prefix so they never collide with the audio thread
+gfx_clear = 0;
+gfx_setfont(2, "Arial", 11);
+gfx_setfont(3, "Courier New", 12, 'b');
+gfx_setfont(1, "Arial", 18, 'b');
+
+// ---- layout ----
+gx_R = 12 + 6*slider27;
+gx_x0  = gfx_w - 176;                 // right panel start
+gx_left = 62; gx_right = gx_x0 - 14;
+gx_fw  = (gx_right - gx_left)/10;
+gx_top = 106; gx_bot = gfx_h - 64 - 170; gx_hgt = gx_bot - gx_top;
+gx_gy1 = gx_top - 68;                                            // top of the graphic section (title strip)   // 170 px at the bottom: parametric section
+gx_pqx1 = gx_left - 40; gx_pqx2 = gx_right + 6;                  // parametric panel
+gx_pqy1 = gx_bot + 46;
+gx_pqwf = 100;                                       // width of the high-pass / low-pass columns
+gx_pqw  = (gx_pqx2 - gx_pqx1 - 2*gx_pqwf)/4;          // width of each of the 4 parametric columns
+gx_hpx  = gx_pqx1 + gx_pqwf/2;                        // centre of the high-pass column
+gx_lpx  = gx_pqx2 - gx_pqwf/2;                        // centre of the low-pass column
+gx_fcy  = gx_pqy1 + 78; gx_fcr = 24;                  // filter knobs: centre y and radius
+gx_pqcy = gx_pqy1 + 82;
+gx_pqro = 36; gx_pqri = 20;
+gx_k1x = gx_x0 + 46; gx_k2x = gx_x0 + 130;
+gx_kay = gx_top + gx_hgt*0.30;
+gx_kby = gx_top + gx_hgt*0.80;
+gx_kr  = 24;
+gx_kcy = gx_kby;                      // fader taper button
+gx_rx = gfx_w - 316;                  // range selector (header)
+gx_aby = 52; gx_abx = gx_x0 + 4;     // A/B row
+
+// ---- mouse ----
+gx_mc = mouse_cap;
+gx_down = gx_mc & 1;
+gx_rdown = gx_mc & 2;               // right mouse button
+gx_ctrl = gx_mc & 4;
+
+(gx_down && !(last_mc & 1)) ? (
+  drag = -1;
+  gx_edit = -1;
+  gx_gedit = -1;
+  gx_nedit = -1;
+  // faders
+  (mouse_x >= gx_left && mouse_x <= gx_right && mouse_y >= gx_top-14 && mouse_y <= gx_bot+14) ? (
+    drag = min(9, max(0, floor((mouse_x-gx_left)/gx_fw)));
+    gx_cap = gx_top + (1 - gx_g2p(slider(2+drag)))*0.5*gx_hgt;
+    gx_dpos = (abs(mouse_y - gx_cap) > 14) ? (1 - (mouse_y-gx_top)/gx_hgt*2) : gx_g2p(slider(2+drag));
+    gx_dpos = min(1, max(-1, gx_dpos));
+    gx_dly = mouse_y;
+  );
+  // frequency labels: click = type value, Ctrl/Cmd+click = reset to default
+  (mouse_x >= gx_left && mouse_x <= gx_right && mouse_y >= gx_bot+15 && mouse_y <= gx_bot+32) ? (
+    gx_eb = min(9, max(0, floor((mouse_x-gx_left)/gx_fw)));
+    gx_ctrl ? ( setsl(15+gx_eb, base[gx_eb]); ) : ( gx_edit = gx_eb; strcpy(#gx_buf, ""); );
+  );
+  // dB readout (LCD): click = type value, Ctrl/Cmd+click = reset to 0
+  (mouse_x >= gx_left && mouse_x <= gx_right && mouse_y >= gx_top-40 && mouse_y <= gx_top-18) ? (
+    gx_eb = min(9, max(0, floor((mouse_x-gx_left)/gx_fw)));
+    gx_ctrl ? ( setsl(2+gx_eb, 0); ) : ( gx_gedit = gx_eb; strcpy(#gx_buf, ""); );
+  );
+  // A/B comparison: A, B, copy A>B, copy B>A
+  (mouse_y >= gx_aby && mouse_y <= gx_aby+24) ? (
+    (mouse_x >= gx_abx && mouse_x < gx_abx+33) ? ( ab_select(0); drag = -1; );
+    (mouse_x >= gx_abx+33 && mouse_x < gx_abx+67) ? ( ab_select(1); drag = -1; );
+    // one copy button: copies the active slot into the other one (A>B when A is active, B>A when B is active)
+    (mouse_x >= gx_abx+73 && mouse_x <= gx_abx+135) ? ( ab_copy(slider28); gx_cflash = 12; drag = -1; );
+  );
+  // high-pass / low-pass columns of the parametric block
+  gx_fk = 0;
+  loop(2,
+    gx_fcx = (gx_fk == 0) ? gx_hpx : gx_lpx;
+    // IN switch
+    (mouse_x >= gx_fcx-50+66 && mouse_x <= gx_fcx-50+94 && mouse_y >= gx_pqy1+19 && mouse_y <= gx_pqy1+35) ? (
+      setsl(47 + gx_fk*3, 1 - slider(47 + gx_fk*3));
+      drag = -1;
+    );
+    // frequency knob
+    gx_hit(mouse_x, mouse_y, gx_fcx, gx_fcy, gx_fcr+8) ? (
+      drag = 110 + gx_fk; drag_y0 = mouse_y;
+      drag_v0 = log(max(20, slider(45 + gx_fk*3))/20)/log(1000);
+    );
+    // slope drop-down menu
+    (mouse_x >= gx_fcx-44 && mouse_x <= gx_fcx+44 && mouse_y >= gx_pqy1+138 && mouse_y <= gx_pqy1+154) ? (
+      gx_cur = min(5, max(0, floor(slider(46 + gx_fk*3) + 0.5)));
+      strcpy(#gx_menu, "");
+      (gx_cur == 0) ? strcat(#gx_menu, "!");
+      strcat(#gx_menu, "6 dB/oct|");
+      (gx_cur == 1) ? strcat(#gx_menu, "!");
+      strcat(#gx_menu, "12 dB/oct|");
+      (gx_cur == 2) ? strcat(#gx_menu, "!");
+      strcat(#gx_menu, "18 dB/oct|");
+      (gx_cur == 3) ? strcat(#gx_menu, "!");
+      strcat(#gx_menu, "24 dB/oct|");
+      (gx_cur == 4) ? strcat(#gx_menu, "!");
+      strcat(#gx_menu, "36 dB/oct|");
+      (gx_cur == 5) ? strcat(#gx_menu, "!");
+      strcat(#gx_menu, "48 dB/oct");
+      gfx_x = gx_fcx-44; gfx_y = gx_pqy1+155;
+      gx_mi = gfx_showmenu(#gx_menu);
+      (gx_mi > 0) ? ( setsl(46 + gx_fk*3, gx_mi - 1); );
+      drag = -1;
+    );
+    gx_fk += 1;
+  );
+  // graphic section: EQ IN
+  (mouse_x >= gx_pqx2-76 && mouse_x <= gx_pqx2-12 && mouse_y >= gx_gy1+4 && mouse_y <= gx_gy1+24) ? (
+    setsl(44, 1 - slider44);
+    drag = -1;
+  );
+  // numeric fields (knob values, parametric gain / frequency): click = type value, Ctrl/Cmd+click = reset
+  gx_nid = -1;
+  (abs(mouse_x - gx_k1x) <= 34 && mouse_y >= gx_kay+gx_kr+10 && mouse_y <= gx_kay+gx_kr+24) ? ( gx_nid = 1; );
+  (abs(mouse_x - gx_k2x) <= 34 && mouse_y >= gx_kay+gx_kr+10 && mouse_y <= gx_kay+gx_kr+24) ? ( gx_nid = 2; );
+  (abs(mouse_x - gx_k1x) <= 34 && mouse_y >= gx_kby+gx_kr+10 && mouse_y <= gx_kby+gx_kr+24) ? ( gx_nid = 3; );
+  gx_qi = 0;
+  loop(4,
+    gx_qcx = gx_pqx1 + gx_pqwf + (gx_qi+0.5)*gx_pqw;
+    (mouse_y >= gx_pqcy+gx_pqro+8 && mouse_y <= gx_pqcy+gx_pqro+22) ? (
+      (mouse_x >= gx_qcx-72 && mouse_x < gx_qcx) ? ( gx_nid = 20 + gx_qi; );
+      (mouse_x >= gx_qcx && mouse_x <= gx_qcx+72) ? ( gx_nid = 10 + gx_qi; );
+    );
+    gx_qi += 1;
+  );
+  gx_fk = 0;
+  loop(2,
+    gx_fcx = (gx_fk == 0) ? gx_hpx : gx_lpx;
+    (abs(mouse_x - gx_fcx) <= 34 && mouse_y >= gx_pqy1+112 && mouse_y <= gx_pqy1+126) ? ( gx_nid = 30 + gx_fk; );
+    gx_fk += 1;
+  );
+  (gx_nid >= 0) ? (
+    gx_ctrl ? (
+      gx_nid == 1 ? ( setsl(1, 0); );
+      gx_nid == 2 ? ( setsl(14, 0); );
+      gx_nid == 3 ? ( setsl(13, 0); );
+      (gx_nid >= 10 && gx_nid <= 13) ? ( setsl(29 + (gx_nid-10)*2, 0); );
+      (gx_nid >= 20 && gx_nid <= 23) ? ( setsl(40 + (gx_nid-20), 0); setsl(30 + (gx_nid-20)*2, peqdef[gx_nid-20]); );
+      (gx_nid >= 30 && gx_nid <= 31) ? ( setsl(45 + (gx_nid-30)*3, gx_nid == 30 ? 20 : 20000); );
+    ) : (
+      gx_nedit = gx_nid; strcpy(#gx_buf, "");
+    );
+  );
+  // parametric section: outer ring = frequency step, inner knob = gain
+  gx_qi = 0;
+  loop(4,
+    gx_qcx = gx_pqx1 + gx_pqwf + (gx_qi+0.5)*gx_pqw;
+    gx_hit(mouse_x, mouse_y, gx_qcx, gx_pqcy, gx_pqri+3) ? (
+      drag = 200 + gx_qi*2; drag_y0 = mouse_y; drag_v0 = slider(29 + gx_qi*2);
+    ) : (
+      gx_hit(mouse_x, mouse_y, gx_qcx, gx_pqcy, gx_pqro+4) ? (
+        drag = 201 + gx_qi*2; drag_y0 = mouse_y;
+        drag_v0 = (slider(40 + gx_qi) > 0) ? floor(peq_pos(gx_qi, slider(40 + gx_qi)) + 0.5) : slider(30 + gx_qi*2);
+        gx_fpos = drag_v0; gx_fly = mouse_y; gx_fcur = drag_v0; gx_fmoved = 0;
+      );
+    );
+    gx_qi += 1;
+  );
+  // LF / HF shelf-peak switches and the section's EQ IN button
+  (mouse_y >= gx_pqy1+141 && mouse_y <= gx_pqy1+159) ? (
+    (abs(mouse_x - (gx_pqx1 + gx_pqwf + 0.5*gx_pqw)) <= 28) ? ( setsl(37, 1 - slider37); drag = -1; );
+    (abs(mouse_x - (gx_pqx1 + gx_pqwf + 3.5*gx_pqw)) <= 28) ? ( setsl(38, 1 - slider38); drag = -1; );
+  );
+  (mouse_x >= gx_pqx2-gx_pqwf-76 && mouse_x <= gx_pqx2-gx_pqwf-12 && mouse_y >= gx_pqy1+6 && mouse_y <= gx_pqy1+26) ? (
+    setsl(39, 1 - slider39);
+    drag = -1;
+  );
+  // knobs
+  gx_hit(mouse_x, mouse_y, gx_k1x, gx_kay, gx_kr+8) ? ( drag = 100; drag_y0 = mouse_y; drag_v0 = slider1; );
+  gx_hit(mouse_x, mouse_y, gx_k2x, gx_kay, gx_kr+8) ? ( drag = 101; drag_y0 = mouse_y; drag_v0 = slider14; );
+  gx_hit(mouse_x, mouse_y, gx_k1x, gx_kby, gx_kr+8) ? ( drag = 102; drag_y0 = mouse_y; drag_v0 = slider13; );
+  // fader taper switch
+  (mouse_x >= gx_k2x-40 && mouse_x <= gx_k2x+40 && mouse_y >= gx_kcy-14 && mouse_y <= gx_kcy+14) ? (
+    setsl(25, 1 - slider25);
+    drag = -1;
+  );
+  // bypass button
+  (mouse_x >= gfx_w-122 && mouse_x <= gfx_w-32 && mouse_y >= 8 && mouse_y <= 32) ? (
+    setsl(26, 1 - slider26);
+    drag = -1;
+  );
+  // range selector (header)
+  (mouse_y >= 8 && mouse_y <= 32 && mouse_x >= gx_rx && mouse_x < gx_rx + 176) ? (
+    gx_setrange(min(3, max(0, floor((mouse_x-gx_rx)/44))));
+    drag = -1;
+  );
+  // double-click on a fader or knob = reset
+  (drag >= 0) ? (
+    gx_now = time_precise();
+    (gx_lb == drag && gx_now - gx_lt < 0.35 && abs(mouse_x-gx_lx) < 8 && abs(mouse_y-gx_ly) < 8) ? (
+      (drag < 10) ? ( setsl(2+drag, 0); );
+      drag == 100 ? ( setsl(1, 0); );
+      drag == 101 ? ( setsl(14, 0); );
+      drag == 102 ? ( setsl(13, 0); );
+      drag == 110 ? ( setsl(45, 20); );
+      drag == 111 ? ( setsl(48, 20000); );
+      (drag >= 200 && drag <= 207) ? (
+        (drag % 2 == 0) ? ( setsl(29 + (drag-200), 0); ) : ( setsl(29 + (drag-200), peqdef[(drag-201)/2]); setsl(40 + (drag-201)/2, 0); );
+      );
+      drag = -1; gx_lb = -1;
+    ) : (
+      gx_lb = drag; gx_lt = gx_now; gx_lx = mouse_x; gx_ly = mouse_y;
+    );
+  );
+  // Ctrl/Cmd+click = reset
+  gx_ctrl ? (
+    (drag >= 0 && drag < 10) ? ( setsl(2+drag, 0); drag = -1; );
+    drag == 100 ? ( setsl(1, 0);  drag = -1; );
+    drag == 101 ? ( setsl(14, 0); drag = -1; );
+    drag == 102 ? ( setsl(13, 0); drag = -1; );
+    drag == 110 ? ( setsl(45, 20); drag = -1; );
+    drag == 111 ? ( setsl(48, 20000); drag = -1; );
+    (drag >= 200 && drag <= 207) ? (
+      (drag % 2 == 0) ? ( setsl(29 + (drag-200), 0); ) : ( setsl(29 + (drag-200), peqdef[(drag-201)/2]); setsl(40 + (drag-201)/2, 0); );
+      drag = -1;
+    );
+  );
+);
+
+(gx_down && drag >= 0 && drag < 10) ? (
+  // relative drag: the further from centre, the more mouse travel is needed (feels like effort)
+  gx_dy = gx_dly - mouse_y;
+  gx_dly = mouse_y;
+  // no resistance up to 6 dB, then it grows smoothly towards the end of the range
+  gx_ga = abs(gx_p2g(gx_dpos));
+  gx_rt = max(0, min(1, (gx_ga-6)/(gx_R-6)));
+  gx_sens = 1 - 0.7*gx_rt*gx_rt;
+  gx_dpos = gx_dpos + gx_dy/gx_hgt*2*gx_sens;
+  gx_dpos = min(1, max(-1, gx_dpos));
+  gx_v = gx_p2g(gx_dpos);
+  abs(gx_v) < (slider25 ? 0.15 : 0.4)*gx_R/18 ? ( gx_v = 0; );
+  gx_v = floor(gx_v*10 + 0.5)/10;
+  setsl(2+drag, gx_v);
+);
+(gx_down && drag == 100) ? (
+  gx_v = drag_v0 + (drag_y0 - mouse_y)/150*24;
+  gx_v = min(12, max(-12, gx_v));
+  abs(gx_v) < 0.15 ? ( gx_v = 0; );
+  gx_v = floor(gx_v*10 + 0.5)/10;
+  setsl(1, gx_v);
+);
+(gx_down && drag == 101) ? (
+  gx_v = drag_v0 + (drag_y0 - mouse_y)/150*36;
+  gx_v = min(18, max(-18, gx_v));
+  abs(gx_v) < 0.15 ? ( gx_v = 0; );
+  gx_v = floor(gx_v*10 + 0.5)/10;
+  setsl(14, gx_v);
+);
+(gx_down && drag == 102) ? (
+  gx_v = drag_v0 + (drag_y0 - mouse_y)/150*100;
+  gx_v = min(100, max(0, gx_v));
+  gx_v = floor(gx_v + 0.5);
+  setsl(13, gx_v);
+);
+(gx_down && drag >= 110 && drag <= 111) ? (
+  gx_v = min(1, max(0, drag_v0 + (drag_y0 - mouse_y)/220));
+  gx_v = 20*1000^gx_v;
+  setsl(45 + (drag-110)*3, floor(gx_v*10 + 0.5)/10);
+);
+(gx_down && drag >= 200 && drag <= 207) ? (
+  (drag % 2 == 0) ? (
+    // inner knob: gain +-12 dB
+    gx_v = drag_v0 + (drag_y0 - mouse_y)/150*24;
+    gx_v = min(12, max(-12, gx_v));
+    abs(gx_v) < 0.15 ? ( gx_v = 0; );
+    gx_v = floor(gx_v*10 + 0.5)/10;
+    setsl(29 + (drag-200), gx_v);
+  ) : (
+    // outer ring: 7 stepped frequencies, one step per 16 px of mouse travel.
+    // The travel is accumulated and the value moves at most one step per frame, so a fast move never skips a value.
+    gx_fpos = min(6, max(0, gx_fpos + (gx_fly - mouse_y)/16));
+    gx_fly = mouse_y;
+    gx_ft = floor(gx_fpos + 0.5);
+    gx_fcur = gx_fcur + max(-1, min(1, gx_ft - gx_fcur));
+    (gx_fcur != drag_v0) ? ( gx_fmoved = 1; );
+    gx_fmoved ? ( setsl(29 + (drag-200), gx_fcur); setsl(40 + (drag-201)/2, 0); );
+  );
+);
+
+// right mouse button: free (continuous) frequency of a parametric knob or of a graphic EQ band.
+// Stiff: 110 px per octave (Shift = 480 px, fine), a 3 px dead zone before it starts to move,
+// and a soft magnet on the standard / default frequencies
+(gx_rdown && !(last_mc & 2)) ? (
+  rdrag = -1;
+  gx_qi = 0;
+  loop(4,
+    gx_qcx = gx_pqx1 + gx_pqwf + (gx_qi+0.5)*gx_pqw;
+    gx_hit(mouse_x, mouse_y, gx_qcx, gx_pqcy, gx_pqro+4) ? (
+      rdrag = gx_qi;
+      rdrag_f0 = (slider(40 + gx_qi) > 0) ? slider(40 + gx_qi) : peqf[gx_qi*7 + min(6, max(0, floor(slider(30 + gx_qi*2) + 0.5)))];
+    );
+    gx_qi += 1;
+  );
+  // graphic EQ: anywhere on a fader column or on its frequency label
+  (rdrag < 0 && mouse_x >= gx_left && mouse_x <= gx_right && mouse_y >= gx_top-8 && mouse_y <= gx_bot+28) ? (
+    rdrag = 10 + min(9, max(0, floor((mouse_x-gx_left)/gx_fw)));
+    rdrag_f0 = slider(15 + rdrag - 10);                // stored base frequency (before Tune)
+  );
+  (rdrag >= 0) ? ( rdrag_y0 = mouse_y; rdrag_ly = mouse_y; rdrag_arm = 0; rdrag_oct = 0; );
+);
+(gx_rdown && rdrag >= 0) ? (
+  rdrag_arm ? (
+    gx_rppo = (gx_mc & 8) ? 480 : 110;                 // pixels per octave (Shift held = fine)
+    rdrag_oct += (rdrag_ly - mouse_y)/gx_rppo;
+    rdrag_ly = mouse_y;
+    gx_rf = rdrag_f0 * 2^rdrag_oct;
+    (rdrag >= 10) ? (
+      // graphic band: the stored value is the base frequency, the displayed one is shifted by Tune
+      gx_rtf = 2^(slider1/12);
+      gx_rf = min(min(22000, 20000/gx_rtf), max(max(10, 20/gx_rtf), gx_rf));
+    ) : (
+      gx_rf = min(20000, max(20, gx_rf));
+    );
+    rdrag_oct = log(gx_rf/rdrag_f0)/log(2);            // no wind-up at the ends
+    (rdrag >= 10) ? (
+      gx_rtab = base + (rdrag - 10);                   // soft magnet on the band's default frequency
+      (abs(log(gx_rf/gx_rtab[0])/log(2)) < 0.03) ? ( gx_rf = gx_rtab[0]; );
+      setsl(15 + (rdrag - 10), floor(gx_rf*10 + 0.5)/10);
+    ) : (
+      gx_rtab = peqf + rdrag*7;                        // soft magnet on the band's standard frequencies
+      gx_rj = 0;
+      loop(7,
+        (abs(log(gx_rf/gx_rtab[gx_rj])/log(2)) < 0.03) ? ( gx_rf = gx_rtab[gx_rj]; );
+        gx_rj += 1;
+      );
+      setsl(40 + rdrag, floor(gx_rf*10 + 0.5)/10);
+    );
+  ) : (
+    (abs(mouse_y - rdrag_y0) >= 3) ? ( rdrag_arm = 1; rdrag_ly = mouse_y; );
+  );
+);
+!gx_rdown ? ( rdrag = -1; );
+!gx_down ? ( drag = -1; );
+last_mc = gx_mc;
+gx_frame += 1;
+
+// ---- keyboard entry of a frequency (only while editing, so other keys still reach REAPER) ----
+gx_edit >= 0 ? (
+  gx_ch = gfx_getchar();
+  while (gx_ch > 0 && gx_edit >= 0) (
+    // Enter = commit
+    (gx_ch == 13 || gx_ch == 10) ? (
+      gx_pn = 0; gx_pfrac = 0; gx_pscale = 1; gx_pk = 0; gx_pi = 0;
+      loop(strlen(#gx_buf),
+        gx_pc = str_getchar(#gx_buf, gx_pi);
+        (gx_pc >= 48 && gx_pc <= 57) ? (
+          gx_pfrac ? ( gx_pscale *= 0.1; gx_pn += (gx_pc-48)*gx_pscale; ) : ( gx_pn = gx_pn*10 + (gx_pc-48); );
+        );
+        gx_pc == 46 ? ( gx_pfrac = 1; );
+        (gx_pc == 107 || gx_pc == 75) ? ( gx_pk = 1; );
+        gx_pi += 1;
+      );
+      gx_pk ? ( gx_pn *= 1000; );
+      gx_pn > 0 ? (
+        gx_pn = max(20, min(20000, gx_pn));
+        gx_pn = gx_pn / 2^(slider1/12);          // typed value = actual (tuned) frequency
+        gx_pn = max(10, min(22000, gx_pn));
+        setsl(15+gx_edit, floor(gx_pn*10 + 0.5)/10);
+      );
+      gx_edit = -1;
+    );
+    // Escape = cancel
+    (gx_edit >= 0 && gx_ch == 27) ? ( gx_edit = -1; );
+    // Backspace
+    (gx_edit >= 0 && (gx_ch == 8 || gx_ch == 127)) ? (
+      strlen(#gx_buf) > 0 ? ( str_delsub(#gx_buf, strlen(#gx_buf)-1, 1); );
+    );
+    // digits, decimal point (also comma) and k
+    (gx_edit >= 0 && strlen(#gx_buf) < 6 &&
+      ((gx_ch >= 48 && gx_ch <= 57) || gx_ch == 46 || gx_ch == 44 || gx_ch == 107 || gx_ch == 75)) ? (
+      gx_ch == 44 ? ( gx_ch = 46; );
+      sprintf(#gx_tmp, "%c", gx_ch);
+      strcat(#gx_buf, #gx_tmp);
+    );
+    gx_ch = gfx_getchar();
+  );
+);
+
+// ---- keyboard entry of a gain value in dB ----
+gx_gedit >= 0 ? (
+  gx_ch = gfx_getchar();
+  while (gx_ch > 0 && gx_gedit >= 0) (
+    // Enter = commit
+    (gx_ch == 13 || gx_ch == 10) ? (
+      gx_qn = 0; gx_qfrac = 0; gx_qscale = 1; gx_qneg = 0; gx_qok = 0; gx_qi = 0;
+      loop(strlen(#gx_buf),
+        gx_qc = str_getchar(#gx_buf, gx_qi);
+        (gx_qc >= 48 && gx_qc <= 57) ? (
+          gx_qok = 1;
+          gx_qfrac ? ( gx_qscale *= 0.1; gx_qn += (gx_qc-48)*gx_qscale; ) : ( gx_qn = gx_qn*10 + (gx_qc-48); );
+        );
+        gx_qc == 46 ? ( gx_qfrac = 1; );
+        gx_qc == 45 ? ( gx_qneg = 1; );
+        gx_qi += 1;
+      );
+      gx_qok ? (
+        gx_qneg ? ( gx_qn = -gx_qn; );
+        gx_qn = min(gx_R, max(-gx_R, gx_qn));
+        setsl(2+gx_gedit, floor(gx_qn*10 + 0.5)/10);
+      );
+      gx_gedit = -1;
+    );
+    // Escape = cancel
+    (gx_gedit >= 0 && gx_ch == 27) ? ( gx_gedit = -1; );
+    // Backspace
+    (gx_gedit >= 0 && (gx_ch == 8 || gx_ch == 127)) ? (
+      strlen(#gx_buf) > 0 ? ( str_delsub(#gx_buf, strlen(#gx_buf)-1, 1); );
+    );
+    // digits, decimal point (also comma), minus as the first character
+    (gx_gedit >= 0 && strlen(#gx_buf) < 5 &&
+      ((gx_ch >= 48 && gx_ch <= 57) || gx_ch == 46 || gx_ch == 44 || (gx_ch == 45 && strlen(#gx_buf) == 0))) ? (
+      gx_ch == 44 ? ( gx_ch = 46; );
+      sprintf(#gx_tmp, "%c", gx_ch);
+      strcat(#gx_buf, #gx_tmp);
+    );
+    gx_ch = gfx_getchar();
+  );
+);
+
+// ---- keyboard entry for the other numeric fields (Tune, Output, Saturation, parametric gain and frequency) ----
+gx_nedit >= 0 ? (
+  gx_ch = gfx_getchar();
+  while (gx_ch > 0 && gx_nedit >= 0) (
+    // Enter = commit
+    (gx_ch == 13 || gx_ch == 10) ? (
+      gx_wn = 0; gx_wfrac = 0; gx_wscale = 1; gx_wneg = 0; gx_wok = 0; gx_wk = 0; gx_wi = 0;
+      loop(strlen(#gx_buf),
+        gx_wc = str_getchar(#gx_buf, gx_wi);
+        (gx_wc >= 48 && gx_wc <= 57) ? (
+          gx_wok = 1;
+          gx_wfrac ? ( gx_wscale *= 0.1; gx_wn += (gx_wc-48)*gx_wscale; ) : ( gx_wn = gx_wn*10 + (gx_wc-48); );
+        );
+        gx_wc == 46 ? ( gx_wfrac = 1; );
+        gx_wc == 45 ? ( gx_wneg = 1; );
+        (gx_wc == 107 || gx_wc == 75) ? ( gx_wk = 1; );
+        gx_wi += 1;
+      );
+      gx_wok ? (
+        gx_wk ? ( gx_wn *= 1000; );
+        gx_wneg ? ( gx_wn = -gx_wn; );
+        (gx_nedit == 1) ? ( setsl(1,  floor(min(12, max(-12, gx_wn))*10 + 0.5)/10); );
+        (gx_nedit == 2) ? ( setsl(14, floor(min(18, max(-18, gx_wn))*10 + 0.5)/10); );
+        (gx_nedit == 3) ? ( setsl(13, floor(min(100, max(0, gx_wn))*10 + 0.5)/10); );
+        (gx_nedit >= 10 && gx_nedit <= 13) ? ( setsl(29 + (gx_nedit-10)*2, floor(min(12, max(-12, gx_wn))*10 + 0.5)/10); );
+        (gx_nedit >= 30 && gx_nedit <= 31 && gx_wn > 0) ? ( setsl(45 + (gx_nedit-30)*3, floor(min(20000, max(20, gx_wn))*10 + 0.5)/10); );
+        (gx_nedit >= 20 && gx_nedit <= 23 && gx_wn > 0) ? ( setsl(40 + (gx_nedit-20), floor(min(20000, max(20, gx_wn))*10 + 0.5)/10); );
+      );
+      gx_nedit = -1;
+    );
+    // Escape = cancel
+    (gx_nedit >= 0 && gx_ch == 27) ? ( gx_nedit = -1; );
+    // Backspace
+    (gx_nedit >= 0 && (gx_ch == 8 || gx_ch == 127)) ? (
+      strlen(#gx_buf) > 0 ? ( str_delsub(#gx_buf, strlen(#gx_buf)-1, 1); );
+    );
+    // digits, decimal point (also comma), minus as the first character, k for kHz in frequency fields
+    (gx_nedit >= 0 && strlen(#gx_buf) < 7 &&
+      ((gx_ch >= 48 && gx_ch <= 57) || gx_ch == 46 || gx_ch == 44 ||
+       (gx_ch == 45 && strlen(#gx_buf) == 0 && gx_nedit < 20) ||
+       ((gx_ch == 107 || gx_ch == 75) && gx_nedit >= 20))) ? (
+      gx_ch == 44 ? ( gx_ch = 46; );
+      sprintf(#gx_tmp, "%c", gx_ch);
+      strcat(#gx_buf, #gx_tmp);
+    );
+    gx_ch = gfx_getchar();
+  );
+);
+
+// ---- brushed-metal faceplate ----
+gfx_set(0.14,0.155,0.18,1);
+gfx_rect(0, 0, gfx_w, gfx_h);
+gx_y = 0;
+loop(floor(gfx_h/2),
+  gx_h = sin(gx_y*12.9898)*43758.5453;
+  gx_h = gx_h - floor(gx_h);
+  gfx_set(1,1,1, 0.01 + 0.035*gx_h);
+  gfx_line(0, gx_y, gfx_w, gx_y);
+  gx_y += 2;
+);
+
+// ---- header ----
+gfx_set(0.07,0.08,0.10,1);
+gfx_rect(0, 0, gfx_w, 40);
+gfx_set(0.20,0.55,0.92,1);
+gfx_rect(0, 40, gfx_w, 2);
+gfx_set(0,0,0,0.5);
+gfx_rect(0, 42, gfx_w, 2);
+
+gfx_setfont(1);
+gfx_set(0.95,0.95,0.95,1);
+gfx_measurestr("GRAPHIC EQUALIZER", gx_tw, gx_th);
+gfx_x = 30; gfx_y = 11;
+gfx_drawstr("GRAPHIC EQUALIZER");
+gfx_setfont(2);
+gfx_set(0.35,0.70,1,1);
+gfx_x = 30 + gx_tw + 14; gfx_y = 15;
+gfx_drawstr("MODEL 560 STYLE");
+gfx_set(0.75,0.78,0.82,1);
+// range selector
+gfx_set(0.75,0.78,0.82,1);
+gx_text(gx_rx-8, 15, "RANGE +-dB", 2);
+gx_ri = 0;
+loop(4,
+  gx_sx = gx_rx + gx_ri*44;
+  gfx_set(0,0,0,0.6);
+  gfx_rect(gx_sx, 8, 43, 24);
+  (slider27 == gx_ri) ? gfx_set(1,0.60,0.15,1) : gfx_set(0.22,0.23,0.26,1);
+  gfx_rect(gx_sx+1, 9, 41, 22);
+  gfx_set(1,1,1,0.12);
+  gfx_rect(gx_sx+1, 9, 41, 2);
+  (slider27 == gx_ri) ? gfx_set(0.08,0.08,0.09,1) : gfx_set(0.95,0.95,0.95,1);
+  sprintf(#gx_t, "%d", 12 + 6*gx_ri);
+  gx_text(gx_sx+21, 15, #gx_t, 1);
+  gx_ri += 1;
+);
+
+// bypass button
+gx_bx = gfx_w-122; gx_by = 8;
+gfx_set(0,0,0,0.6);
+gfx_rect(gx_bx-1, gx_by-1, 92, 26);
+gfx_set(0.22,0.23,0.26,1);
+gfx_rect(gx_bx, gx_by, 90, 24);
+gfx_set(1,1,1,0.12);
+gfx_rect(gx_bx, gx_by, 90, 2);
+slider26 ? gfx_set(0.55,0.12,0.12,1) : gfx_set(0.30,0.95,0.40,1);
+gfx_circle(gx_bx+14, gx_by+12, 5, 1, 1);
+gfx_set(0.95,0.95,0.95,1);
+gx_text(gx_bx+54, gx_by+6, slider26 ? "BYPASSED" : "EQ IN", 1);
+
+// ---- recessed fader bank ----
+gx_px1 = gx_left - 40; gx_px2 = gx_right + 6;
+gx_py1 = gx_gy1;  gx_py2 = gx_bot + 38;
+gfx_set(0,0,0,0.55);
+gfx_rect(gx_px1-2, gx_py1-2, gx_px2-gx_px1+4, gx_py2-gx_py1+4);
+gfx_set(0.085,0.095,0.115,1);
+gfx_rect(gx_px1, gx_py1, gx_px2-gx_px1, gx_py2-gx_py1);
+gfx_set(1,1,1,0.10);
+gfx_line(gx_px1, gx_py2, gx_px2, gx_py2);
+gfx_line(gx_px2, gx_py1, gx_px2, gx_py2);
+
+// title strip with the graphic section's EQ IN switch
+gfx_setfont(2);
+gfx_set(0.85,0.87,0.90,1);
+gx_text(gx_px1+12, gx_py1+9, "GRAPHIC EQ  -  560 STYLE", 0);
+gx_abbtn(gx_px2-76, gx_py1+4, 64, 20, "EQ IN", slider44);
+gfx_set(1,1,1,0.08);
+gfx_line(gx_px1, gx_py1+28, gx_px2, gx_py1+28);
+
+// dB scale
+gfx_setfont(2);
+gfx_set(0.85,0.87,0.90,1);
+gx_text(gx_px1+8, gx_top-36, "dB", 0);
+gx_d = gx_R;
+loop(2*gx_R/3+1,
+  gx_ty = gx_top + (1 - gx_g2p(gx_d))*0.5*gx_hgt;
+  (gx_d % 6 == 0 || (slider25 && abs(gx_d) == 3)) ? (
+    gx_d == 0 ? sprintf(#gx_t, "0") : sprintf(#gx_t, "%+d", gx_d);
+    gx_text(gx_left-8, gx_ty-6, #gx_t, 2);
+  );
+  gx_d -= 3;
+);
+gfx_set(0.85,0.87,0.90,1);
+gx_text(gx_px1+8, gx_bot+14, "Hz", 0);
+
+// ---- faders ----
+gx_i = 0;
+loop(10,
+  gx_cx = gx_left + (gx_i+0.5)*gx_fw;
+  gx_g  = slider(2+gx_i);
+
+  // LCD readout (turns into a text box while a value is being typed)
+  (gx_gedit == gx_i) ? (
+    gfx_set(0,0,0,1);
+    gfx_rect(gx_cx-25, gx_top-38, 50, 18);
+    gfx_set(1,0.62,0.15,1);
+    gfx_rect(gx_cx-25, gx_top-38, 50, 18, 0);
+    strcpy(#gx_t2, #gx_buf);
+    (gx_frame % 30) < 15 ? ( strcat(#gx_t2, "|"); );
+    gfx_setfont(3);
+    gx_text(gx_cx-22, gx_top-36, #gx_t2, 0);
+  ) : (
+    gfx_set(0,0,0,1);
+    gfx_rect(gx_cx-21, gx_top-38, 42, 18);
+    gfx_set(1,1,1,0.12);
+    gfx_rect(gx_cx-21, gx_top-21, 42, 1);
+    sprintf(#gx_t, "%+.1f", gx_g);
+    gfx_setfont(3);
+    gfx_set(1,0.62,0.15,1);
+    gx_text(gx_cx, gx_top-36, #gx_t, 1);
+  );
+
+  gx_fader(gx_cx, gx_top, gx_bot, gx_g);
+
+  // actual (tuned) centre frequency, or the text box while typing
+  gx_f = slider(15+gx_i) * 2^(slider1/12);
+  gx_f >= 999.5 ? sprintf(#gx_t, "%.3gk", gx_f/1000) : sprintf(#gx_t, "%.3g", gx_f);
+  gfx_setfont(2);
+  (gx_edit == gx_i) ? (
+    gfx_set(0,0,0,1);
+    gfx_rect(gx_cx-26, gx_bot+11, 52, 19);
+    gfx_set(1,0.62,0.15,1);
+    gfx_rect(gx_cx-26, gx_bot+11, 52, 19, 0);
+    strcpy(#gx_t2, #gx_buf);
+    (gx_frame % 30) < 15 ? ( strcat(#gx_t2, "|"); );
+    gx_text(gx_cx-22, gx_bot+14, #gx_t2, 0);
+  ) : (
+    slider1 != 0 ? gfx_set(1,0.65,0.2,1) : gfx_set(0.95,0.95,0.95,1);
+    gx_text(gx_cx, gx_bot+14, #gx_t, 1);
+  );
+
+  gx_i += 1;
+);
+
+// graphic section switched off
+slider44 == 0 ? (
+  gfx_set(0,0,0,0.35);
+  gfx_rect(gx_px1, gx_py1+29, gx_px2-gx_px1, gx_py2-gx_py1-29);
+);
+
+// dim the fader bank when bypassed
+slider26 ? (
+  gfx_set(0,0,0,0.30);
+  gfx_rect(gx_px1, gx_py1, gx_px2-gx_px1, gx_py2-gx_py1);
+);
+
+// ---- parametric EQ section (API 550B style): 4 dual-concentric knobs ----
+gfx_set(0,0,0,0.55);
+gfx_rect(gx_pqx1-2, gx_pqy1-2, gx_pqx2-gx_pqx1+4, 166);
+gfx_set(0.085,0.095,0.115,1);
+gfx_rect(gx_pqx1, gx_pqy1, gx_pqx2-gx_pqx1, 162);
+gfx_set(1,1,1,0.10);
+gfx_line(gx_pqx1, gx_pqy1+162, gx_pqx2, gx_pqy1+162);
+gfx_line(gx_pqx2, gx_pqy1, gx_pqx2, gx_pqy1+162);
+gfx_setfont(2);
+gfx_set(0.85,0.87,0.90,1);
+gx_text(gx_pqx1+12, gx_pqy1+9, "PARAMETRIC EQ  -  550B STYLE   (right drag = free frequency, Shift = fine)", 0);
+gx_abbtn(gx_pqx2-gx_pqwf-76, gx_pqy1+6, 64, 20, "EQ IN", slider39);
+gx_qi = 0;
+loop(4,
+  gx_qcx = gx_pqx1 + gx_pqwf + (gx_qi+0.5)*gx_pqw;
+  gx_qs  = min(6, max(0, floor(slider(30 + gx_qi*2) + 0.5)));
+  gx_qf  = (slider(40 + gx_qi) > 0) ? slider(40 + gx_qi) : peqf[gx_qi*7 + gx_qs];
+  gx_qpos = (slider(40 + gx_qi) > 0) ? peq_pos(gx_qi, slider(40 + gx_qi)) : gx_qs;
+  gx_qg  = slider(29 + gx_qi*2);
+  gx_dknob(gx_qcx, gx_pqcy, gx_pqro, gx_pqri, gx_qpos, gx_qg, gx_qi == 0 ? "LF" : (gx_qi == 1 ? "LMF" : (gx_qi == 2 ? "HMF" : "HF")));
+  // frequency (left) and gain (right) under the knob
+  gx_qf >= 1000 ? sprintf(#gx_t, "%.3g kHz", gx_qf/1000) : sprintf(#gx_t, "%.0f Hz", gx_qf);
+  gfx_setfont(2);
+  gfx_set(0.95,0.95,0.95,1);
+  gx_text(gx_qcx-5, gx_pqcy+gx_pqro+10, #gx_t, 2);
+  sprintf(#gx_t, "%+.1f dB", gx_qg);
+  gfx_set(1,0.65,0.2,1);
+  gx_text(gx_qcx+5, gx_pqcy+gx_pqro+10, #gx_t, 0);
+  (gx_nedit == 20 + gx_qi) ? ( gx_nbox(gx_qcx-72, gx_pqcy+gx_pqro+8, 70); );
+  (gx_nedit == 10 + gx_qi) ? ( gx_nbox(gx_qcx+2, gx_pqcy+gx_pqro+8, 70); );
+  // shelf / peak switch for LF and HF, fixed bell for LMF and HMF
+  (gx_qi == 0) ? ( gx_abbtn(gx_qcx-28, gx_pqy1+142, 56, 16, slider37 ? "SHELF" : "PEAK", slider37); );
+  (gx_qi == 3) ? ( gx_abbtn(gx_qcx-28, gx_pqy1+142, 56, 16, slider38 ? "SHELF" : "PEAK", slider38); );
+  (gx_qi == 1 || gx_qi == 2) ? ( gfx_set(0.5,0.52,0.56,1); gx_text(gx_qcx, gx_pqy1+144, "BELL", 1); );
+  gx_qi += 1;
+);
+slider39 == 0 ? (                                 // section switched off
+  gfx_set(0,0,0,0.35);
+  gfx_rect(gx_pqx1+gx_pqwf, gx_pqy1+30, gx_pqx2-gx_pqx1-2*gx_pqwf, 132);
+);
+slider26 ? (                                      // whole plugin bypassed
+  gfx_set(0,0,0,0.30);
+  gfx_rect(gx_pqx1, gx_pqy1, gx_pqx2-gx_pqx1, 162);
+);
+
+// ---- A/B comparison row ----
+gx_cflash > 0 ? ( gx_cflash -= 1; );
+gx_abbtn(gx_abx,     gx_aby, 34, 24, "A", slider28 == 0);
+gx_abbtn(gx_abx+33,  gx_aby, 34, 24, "B", slider28 == 1);
+gx_abbtn(gx_abx+73,  gx_aby, 62, 24, slider28 == 0 ? "A>B" : "B>A", gx_cflash > 0);
+
+// ---- right panel ----
+gfx_set(0,0,0,0.5);
+gfx_line(gx_x0-8, gx_py1, gx_x0-8, gx_py2);
+gfx_set(1,1,1,0.10);
+gfx_line(gx_x0-7, gx_py1, gx_x0-7, gx_py2);
+
+sprintf(#gx_va, "%+.1f st", slider1);
+gx_knob(gx_k1x, gx_kay, gx_kr, (slider1+12)/24, "TUNE", #gx_va);
+
+sprintf(#gx_va, "%+.1f dB", slider14);
+gx_knob(gx_k2x, gx_kay, gx_kr, (slider14+18)/36, "OUTPUT", #gx_va);
+
+sprintf(#gx_va, "%.0f %%", slider13);
+gx_knob(gx_k1x, gx_kby, gx_kr, slider13/100, "SATURATION", #gx_va);
+(gx_nedit == 1) ? ( gx_nbox(gx_k1x-30, gx_kay+gx_kr+9, 60); );
+(gx_nedit == 2) ? ( gx_nbox(gx_k2x-30, gx_kay+gx_kr+9, 60); );
+(gx_nedit == 3) ? ( gx_nbox(gx_k1x-30, gx_kby+gx_kr+9, 60); );
+
+// Fader taper switch
+gfx_setfont(2);
+gfx_set(0.92,0.92,0.92,1);
+gx_text(gx_k2x, gx_kcy-gx_kr-28, "FADER", 1);
+gfx_set(0,0,0,0.5);
+gfx_rect(gx_k2x-41, gx_kcy-13, 82, 30);
+gfx_set(0.05,0.05,0.06,1);
+gfx_rect(gx_k2x-40, gx_kcy-14, 80, 28);
+gfx_set(0.22,0.23,0.26,1);
+gfx_rect(gx_k2x-39, gx_kcy-13, 78, 26);
+gfx_set(1,1,1,0.12);
+gfx_rect(gx_k2x-39, gx_kcy-13, 78, 2);
+slider25 ? gfx_set(1,0.60,0.15,1) : gfx_set(0.32,0.18,0.08,1);
+gfx_circle(gx_k2x-26, gx_kcy, 5, 1, 1);
+gfx_set(0.95,0.95,0.95,1);
+gx_text(gx_k2x+8, gx_kcy-6, slider25 ? "LOG" : "LINEAR", 1);
+
+// ---- high-pass / low-pass columns of the parametric block ----
+gfx_set(0,0,0,0.5);                                   // separators
+gfx_line(gx_pqx1+gx_pqwf,   gx_pqy1+30, gx_pqx1+gx_pqwf,   gx_pqy1+156);
+gfx_line(gx_pqx2-gx_pqwf,   gx_pqy1+30, gx_pqx2-gx_pqwf,   gx_pqy1+156);
+gfx_set(1,1,1,0.08);
+gfx_line(gx_pqx1+gx_pqwf+1, gx_pqy1+30, gx_pqx1+gx_pqwf+1, gx_pqy1+156);
+gfx_line(gx_pqx2-gx_pqwf+1, gx_pqy1+30, gx_pqx2-gx_pqwf+1, gx_pqy1+156);
+gx_fk = 0;
+loop(2,
+  gx_fcx = (gx_fk == 0) ? gx_hpx : gx_lpx;
+  gx_ff  = slider(45 + gx_fk*3);
+  gx_fon = slider(47 + gx_fk*3);
+  gfx_setfont(2);
+  gfx_set(0.92,0.92,0.92,1);
+  gx_text(gx_fcx-44, gx_pqy1+22, gx_fk == 0 ? "HIGH PASS" : "LOW PASS", 0);
+  gx_abbtn(gx_fcx-50+66, gx_pqy1+19, 28, 16, "IN", gx_fon);
+  gx_ff >= 999.5 ? sprintf(#gx_va, "%.3g kHz", gx_ff/1000) : sprintf(#gx_va, "%.3g Hz", gx_ff);
+  gx_knob(gx_fcx, gx_fcy, gx_fcr, log(max(20, gx_ff)/20)/log(1000), "", #gx_va);
+  gx_cur = min(5, max(0, floor(slider(46 + gx_fk*3) + 0.5)));
+  sprintf(#gx_t, "%d dB/oct", gx_cur == 0 ? 6 : (gx_cur == 1 ? 12 : (gx_cur == 2 ? 18 : (gx_cur == 3 ? 24 : (gx_cur == 4 ? 36 : 48)))));
+  gx_ddown(gx_fcx-44, gx_pqy1+138, 88, 16, #gx_t);
+  (gx_nedit == 30 + gx_fk) ? ( gx_nbox(gx_fcx-30, gx_pqy1+111, 60); );
+  gx_fon == 0 ? (                                     // filter switched off
+    gfx_set(0,0,0,0.30);
+    gfx_rect(gx_fcx-48, gx_pqy1+38, gx_pqwf-4, 98);
+  );
+  gx_fk += 1;
+);
+
+// ---- footer hint + screws ----
+gfx_set(0.65,0.68,0.72,0.8);
+gx_text(gx_px1+8, gfx_h-20, "Drag = adjust   Double-click / Ctrl+click = reset   Click dB or Hz = type   Right drag = free frequency (Shift = fine)", 0);
+
+gx_screw(14, 21, 0.4);
+gx_screw(gfx_w-14, 21, 1.1);
+gx_screw(14, gfx_h-14, 2.0);
+gx_screw(gfx_w-14, gfx_h-14, 0.8);
